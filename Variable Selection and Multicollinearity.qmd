@@ -1,0 +1,112 @@
+---
+title: "Pizza Nutrition | Multicollinearity & Variable Selection"
+subtitle: "Constrained stepwise regression and interpretable model diagnostics"
+author: "Alexis Peartree"
+date: "2026-01-30"
+format:
+  html:
+    toc: true
+execute:
+  echo: true
+  warning: false
+  message: false
+---
+
+## Executive overview
+
+How should we estimate calories from nutrition variables when many predictors carry overlapping information? This project examines **300 frozen-pizza observations** and demonstrates why a high model R-squared does not guarantee interpretable regression coefficients. The workflow uses multicollinearity diagnostics, constrained stepwise model selection, and a domain-informed alternative.
+
+## 1. Data preparation and composition
+
+```{r}
+pizza_full <- read.csv('PizzaCal.csv')
+stopifnot(identical(names(pizza_full)[3:10],
+                    c('import','mois','prot','fat','ash','sodium','carb','cal')))
+pizza <- na.omit(pizza_full[, 3:10])
+stopifnot(nrow(pizza) == 300)
+summary(pizza)
+summary(with(pizza, mois + prot + fat + ash + carb))
+```
+
+Each sample represents a 100-gram slice. Moisture, protein, fat, ash, and carbohydrates sum to approximately 100 grams per observation, which introduces near-dependence among predictors. Calories are also intrinsically related to nutrient composition. These relationships help explain the exceptionally high in-sample fit and potential instability of individual regression coefficients.
+
+## 2. Full OLS baseline
+
+```{r}
+fit.full <- lm(cal ~ ., data = pizza)
+summary(fit.full)
+```
+
+**Interpretation.** The original report shows R² approximately **0.9994** and adjusted R² approximately **0.9993**. These are in-sample statistics. With nutrient measures almost summing to a fixed total, individual coefficient estimates can be highly sensitive to which nutrients are included; a coefficient should not be interpreted as a causal effect of altering one nutrient while holding all others fixed.
+
+## 3. Multicollinearity assessment
+
+```{r}
+if (requireNamespace('car', quietly = TRUE)) {
+  car::vif(fit.full)
+} else cat('Install the optional car package for VIFs.\n')
+if (requireNamespace('klaR', quietly = TRUE)) {
+  klaR::cond.index(fit.full, data = pizza)
+} else cat('Install the optional klaR package for condition indices.\n')
+```
+
+**Interpretation.** The reported maximum condition index is approximately **4,046.58**; VIFs for carbohydrate (**62,784**) and moisture (**17,638**) are extremely high. Not every predictor exceeds 10: `import` has VIF approximately **3.18**. The results indicate severe multicollinearity concentrated among the nutritional measurements.
+
+## 4. Constraint-aware stepwise selection
+
+Business constraint: keep **fat** and **carbohydrates** in the selectable models because they are important for stakeholder reporting.
+
+```{r}
+fit.small <- lm(cal ~ fat + carb, data = pizza)
+fit.step.15p <- step(fit.full,
+  scope = list(lower = formula(fit.small), upper = formula(fit.full)),
+  direction = 'both', test = 'F', k = 2, trace = 0)
+summary(fit.step.15p)
+
+kval <- qchisq(0.05, df = 1, lower.tail = FALSE)
+kval
+fit.step.05p <- step(fit.full,
+  scope = list(lower = formula(fit.small), upper = formula(fit.full)),
+  direction = 'both', test = 'F', k = kval, trace = 0)
+summary(fit.step.05p)
+```
+
+**Interpretation.** The smaller `k=2` penalty retained **mois, prot, fat, ash, carb** in the supplied report. A stronger penalty (`k ≈ 3.84`) retained **mois, fat, ash, carb**. `stats::step()` optimizes an information-criterion-style penalty; its `test='F'` parameter *displays* F tests and does not convert the search into an F-test-based selection procedure. Referring to these as literal p-value admission cutoffs would overstate how the algorithm works.
+
+## 5. Reassess collinearity and test a domain-informed alternative
+
+```{r}
+if (requireNamespace('car', quietly = TRUE) &&
+    requireNamespace('klaR', quietly = TRUE)) {
+  car::vif(fit.step.15p)
+  klaR::cond.index(fit.step.15p, data = pizza)
+  car::vif(fit.step.05p)
+  klaR::cond.index(fit.step.05p, data = pizza)
+}
+
+fit.nocarb <- lm(cal ~ mois + fat + ash, data = pizza)
+summary(fit.nocarb)
+if (requireNamespace('car', quietly = TRUE)) car::vif(fit.nocarb)
+if (requireNamespace('klaR', quietly = TRUE)) klaR::cond.index(fit.nocarb, data = pizza)
+```
+
+**Interpretation.** The 4-predictor selected model still reports VIFs up to **30.51** for carbohydrates. Removing carbohydrates as a *separate diagnostic experiment* yields reported VIFs of **1.85** for moisture, **4.61** for fat, and **4.82** for ash; the maximum condition index becomes approximately **19.99**. Unlike stepwise models, this alternative no longer satisfies the original stakeholder requirement to keep carbohydrates, so it is **not** an automatic replacement for the stakeholder-facing specification.
+
+## 6. Visual diagnostics
+
+```{r}
+pairs(pizza[, c('mois','prot','fat','ash','carb')],
+      main = 'Nutrient Relationships')
+plot(fit.nocarb, which = 1)
+plot(fit.nocarb, which = 2)
+```
+
+A scatterplot matrix illustrates dependencies among measured nutrient proportions. Residuals-versus-fitted and residual Q-Q plots provide a starting point for checking the simplified model's behavior; these do not establish generalization.
+
+## Practical recommendations and limitations
+
+- **Stakeholder constraints matter.** Variable selection should make the trade-off between requested features and coefficient stability explicit.
+- **Domain knowledge matters.** Nutrient shares add up to nearly a fixed total, explaining why deleting redundant variables can dramatically reduce VIFs.
+- **High R² is not sufficient.** Ideal follow-up work would evaluate a holdout set or cross-validation, residual patterns, and sensitivity to feature choice.
+- **No causal interpretation.** This exercise models associations in a nutritional composition dataset; it does not estimate effects of recipe interventions.
+- **Data sharing.** Publish `PizzaCal.csv` only if the source permits redistribution.
